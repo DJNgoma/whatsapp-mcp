@@ -496,9 +496,8 @@ def list_chats(
             
         return result
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return []
+    except sqlite3.Error as error:
+        raise RuntimeError("WhatsApp chat lookup failed. Check bridge_status and the local cache.") from error
     finally:
         if 'conn' in locals():
             conn.close()
@@ -784,9 +783,8 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
             last_is_from_me=chat_data[5]
         )
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return None
+    except sqlite3.Error as error:
+        raise RuntimeError("WhatsApp chat lookup failed. Check bridge_status and the local cache.") from error
     finally:
         if 'conn' in locals():
             conn.close()

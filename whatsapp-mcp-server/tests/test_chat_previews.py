@@ -56,3 +56,11 @@ class ChatPreviewTests(unittest.TestCase):
                             self.assertEqual(main.get_chat(page[0]["jid"], enabled), page[0])
                         self.assertEqual(pages[0][0]["last_message"], "second" if enabled else None)
                         self.assertIsNone(pages[2][0]["last_message"])
+
+    def test_database_failure_is_not_an_empty_chat_result(self):
+        with patch.object(whatsapp, "MESSAGES_DB_PATH", ":memory:"):
+            for enabled in (True, False):
+                with self.assertRaisesRegex(RuntimeError, "chat lookup failed"):
+                    whatsapp.list_chats(include_last_message=enabled)
+                with self.assertRaisesRegex(RuntimeError, "chat lookup failed"):
+                    whatsapp.get_chat("fixture", enabled)
