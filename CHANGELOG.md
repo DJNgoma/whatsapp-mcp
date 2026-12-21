@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add read-only business profile, privacy, blocklist, group invitation, profile photo and channel tools.
+- Keep chat lists and individual chat results available with previews disabled. Select a single preview when timestamps tie and keep pagination stable.
+
 ## 2026-12-21
 
 - Read interactive business messages, native-flow labels, lists, buttons, templates and selections in live events and synced history. Legacy templates without rendered text can show only the substitution values WhatsApp supplied.

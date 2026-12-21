@@ -273,6 +273,25 @@ Message reads union a direct chat's phone JID and LID aliases. Media captions an
 
 Once connected, Codex, Claude Desktop, Cursor, or another compatible MCP client can use the tools below.
 
+### Read-only WhatsApp lookups
+
+These tools query the linked account through the running bridge. Upgrade both the Go bridge and Python server, then reconnect the MCP client. Each profile uses its own session and permissions.
+
+| Tool | Input and result |
+| --- | --- |
+| `get_business_profile` | International number or direct JID for available business details, categories and hours |
+| `get_privacy_settings` | Current privacy settings from WhatsApp. Empty values are unknown |
+| `get_blocklist` | Blocklist entries, with `limit` and `offset` for paging |
+| `inspect_group_invite` | A chat.whatsapp.com link or code for group details without joining |
+| `get_profile_picture` | A number, user JID or group JID for a thumbnail. Set `full_size=true` for the larger image |
+| `list_channels` | Followed newsletters, with `limit` and `offset` for paging |
+| `get_channel_info` | A channel link, invite code or newsletter JID for metadata without following |
+| `get_channel_messages` | A newsletter JID for posts and captions. Pass the previous `oldest_server_id` as `before` for older posts. Stop on an empty page or an unchanged cursor |
+
+Pages default to 20 items and support up to 100. Channel reads do not mark posts viewed or download attachments. Profile pictures return as MCP images up to 2 MiB without writing a file. The provider may restrict access. Results can contain sensitive account details or untrusted text. Share them only with trusted clients.
+
+Set `include_last_message=false` on `list_chats` or `get_chat` to omit preview fields while keeping chats in the results. A missing preview does not mean the chat is empty.
+
 ### MCP tools
 
 The connected MCP client can access these WhatsApp tools:
@@ -333,14 +352,14 @@ After installing the `whisper` extra, use `transcribe_audio_message` with the sa
 ## Technical details
 
 1. The AI client invokes a tool on the Python MCP server.
-2. Read tools query the local SQLite cache; live operations call the Go bridge.
+2. Chat history uses the local SQLite cache. Live lookups call the Go bridge.
 3. The Go bridge communicates with WhatsApp and keeps the local cache up to date.
 4. Results return through the MCP server to the client.
 5. Outbound and state-changing operations require the confirmation flow described below before reaching WhatsApp.
 
 ## Operational and safety boundaries
 
-- Read tools query the local `messages.db`. Use `bridge_status` to determine whether the bridge is connected; results may be stale while it is stopped or disconnected.
+- Chat history tools query the local `messages.db`. Use `bridge_status` to determine whether the bridge is connected; results may be stale while it is stopped or disconnected.
 - Sending and media downloads require the live bridge. The default endpoint is localhost-only at `http://127.0.0.1:8741/api`.
 - Contact search can optionally merge known WhatsApp direct chats with read-only Contacts.app results on macOS. Enable it with `python3 scripts/install_macos_launch_agent.py --with-contacts`. Contacts without a known chat are marked `has_whatsapp_chat: false`; the server does not assume that every address-book number has WhatsApp.
 - Contact-search tools require a non-empty name or phone-number fragment; blank queries return no contacts.

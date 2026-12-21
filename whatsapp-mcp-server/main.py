@@ -1,4 +1,6 @@
 import json
+from dataclasses import asdict
+from inspections import register_inspections
 from typing import List, Dict, Any, Callable, Optional
 from mcp.server.fastmcp import FastMCP
 from macos_contacts import contacts_app_status as macos_contacts_app_status
@@ -38,6 +40,7 @@ from whatsapp import (
 
 # Initialize FastMCP server
 mcp = FastMCP("whatsapp")
+register_inspections(mcp)
 
 mcp.tool()(reply_message)
 mcp.tool()(get_message_delivery_status)
@@ -378,6 +381,14 @@ def list_messages(
     )
     return messages
 
+def _chat_result(chat):
+    data = asdict(chat)
+    data["is_group"] = chat.is_group
+    if chat.last_message_time is not None:
+        data["last_message_time"] = chat.last_message_time.isoformat()
+    return data
+
+
 @mcp.tool()
 def list_chats(
     query: Optional[str] = None,
@@ -404,10 +415,10 @@ def list_chats(
         include_last_message=include_last_message,
         sort_by=sort_by
     )
-    return chats
+    return [_chat_result(chat) for chat in chats]
 
 @mcp.tool()
-def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]:
+def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Dict[str, Any]]:
     """Get WhatsApp chat metadata by JID.
     
     Args:
@@ -415,7 +426,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]
         include_last_message: Whether to include the last message (default True)
     """
     chat = whatsapp_get_chat(chat_jid, include_last_message)
-    return chat
+    return _chat_result(chat) if chat is not None else None
 
 @mcp.tool()
 def get_direct_chat_by_contact(sender_phone_number: str) -> Dict[str, Any]:
