@@ -346,26 +346,170 @@ func (store *MessageStore) GetChats() (map[string]time.Time, error) {
 	return chats, nil
 }
 
+// joinParts joins non-empty text parts with a separator.
+func joinParts(sep string, parts ...string) string {
+	out := []string{}
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return strings.Join(out, sep)
+}
+
+// displayTexts pulls human-readable button labels out of a native-flow
+// buttonParamsJSON blob, e.g. {"display_text":"Track parcel",...}.
+func displayTexts(paramsJSON string) []string {
+	var v interface{}
+	if err := json.Unmarshal([]byte(paramsJSON), &v); err != nil {
+		return nil
+	}
+	var out []string
+	var walk func(interface{})
+	walk = func(x interface{}) {
+		switch t := x.(type) {
+		case map[string]interface{}:
+			for k, val := range t {
+				if k == "display_text" {
+					if str, ok := val.(string); ok && str != "" {
+						out = append(out, str)
+					}
+				} else {
+					walk(val)
+				}
+			}
+		case []interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	return out
+}
+
+func interactiveText(im *waProto.InteractiveMessage) string {
+	if im == nil {
+		return ""
+	}
+	parts := []string{}
+	if h := im.GetHeader(); h != nil {
+		parts = append(parts, h.GetTitle(), h.GetSubtitle())
+	}
+	if b := im.GetBody(); b != nil {
+		parts = append(parts, b.GetText())
+	}
+	if f := im.GetFooter(); f != nil {
+		parts = append(parts, f.GetText())
+	}
+	if nf := im.GetNativeFlowMessage(); nf != nil {
+		for _, btn := range nf.GetButtons() {
+			parts = append(parts, displayTexts(btn.GetButtonParamsJSON())...)
+		}
+	}
+	if c := im.GetCarouselMessage(); c != nil {
+		for _, card := range c.GetCards() {
+			parts = append(parts, interactiveText(card))
+		}
+	}
+	return joinParts("\n", parts...)
+}
+
 // Extract text content from a message
 func extractTextContent(msg *waProto.Message) string {
 	if msg == nil {
 		return ""
 	}
 
-	// Try to get text content
 	if text := msg.GetConversation(); text != "" {
 		return text
-	} else if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
+	}
+	if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
 		return extendedText.GetText()
-	} else if image := msg.GetImageMessage(); image != nil {
+	}
+	// Business automated replies (couriers, banks, shops) arrive as
+	// interactive/template/buttons/list messages, not plain text.
+	// Without these branches their content was stored as empty text.
+	if im := msg.GetInteractiveMessage(); im != nil {
+		if t := interactiveText(im); t != "" {
+			return t
+		}
+	}
+	if bm := msg.GetButtonsMessage(); bm != nil {
+		parts := []string{bm.GetText(), bm.GetContentText(), bm.GetFooterText()}
+		for _, btn := range bm.GetButtons() {
+			if bt := btn.GetButtonText(); bt != nil {
+				parts = append(parts, bt.GetDisplayText())
+			}
+		}
+		if t := joinParts("\n", parts...); t != "" {
+			return t
+		}
+	}
+	if tm := msg.GetTemplateMessage(); tm != nil {
+		if h := tm.GetHydratedTemplate(); h != nil {
+			if t := joinParts("\n", h.GetHydratedTitleText(), h.GetHydratedContentText(), h.GetHydratedFooterText()); t != "" {
+				return t
+			}
+		}
+	}
+	if lm := msg.GetListMessage(); lm != nil {
+		parts := []string{lm.GetTitle(), lm.GetDescription(), lm.GetButtonText(), lm.GetFooterText()}
+		for _, sec := range lm.GetSections() {
+			parts = append(parts, sec.GetTitle())
+			for _, row := range sec.GetRows() {
+				parts = append(parts, joinParts(": ", row.GetTitle(), row.GetDescription()))
+			}
+		}
+		if t := joinParts("\n", parts...); t != "" {
+			return t
+		}
+	}
+	if br := msg.GetButtonsResponseMessage(); br != nil && br.GetSelectedDisplayText() != "" {
+		return br.GetSelectedDisplayText()
+	}
+	if lr := msg.GetListResponseMessage(); lr != nil {
+		if t := joinParts(": ", lr.GetTitle(), lr.GetDescription()); t != "" {
+			return t
+		}
+	}
+	if ir := msg.GetInteractiveResponseMessage(); ir != nil && ir.GetBody() != nil && ir.GetBody().GetText() != "" {
+		return ir.GetBody().GetText()
+	}
+	if image := msg.GetImageMessage(); image != nil {
 		return image.GetCaption()
-	} else if video := msg.GetVideoMessage(); video != nil {
+	}
+	if video := msg.GetVideoMessage(); video != nil {
 		return video.GetCaption()
-	} else if document := msg.GetDocumentMessage(); document != nil {
+	}
+	if document := msg.GetDocumentMessage(); document != nil {
 		return document.GetCaption()
 	}
-
-	// For now, we're ignoring non-text messages
+	if loc := msg.GetLocationMessage(); loc != nil {
+		return joinParts(" ", loc.GetName(), loc.GetAddress())
+	}
+	if c := msg.GetContactMessage(); c != nil {
+		return c.GetDisplayName()
+	}
+	if poll := msg.GetPollCreationMessage(); poll != nil {
+		parts := []string{poll.GetName()}
+		for _, opt := range poll.GetOptions() {
+			parts = append(parts, opt.GetOptionName())
+		}
+		return joinParts(" | ", parts...)
+	}
+	if eph := msg.GetEphemeralMessage(); eph != nil {
+		return extractTextContent(eph.GetMessage())
+	}
+	if vo := msg.GetViewOnceMessage(); vo != nil {
+		return extractTextContent(vo.GetMessage())
+	}
+	if vo := msg.GetViewOnceMessageV2(); vo != nil {
+		return extractTextContent(vo.GetMessage())
+	}
+	if ds := msg.GetDeviceSentMessage(); ds != nil {
+		return extractTextContent(ds.GetMessage())
+	}
 	return ""
 }
 
