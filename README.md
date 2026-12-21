@@ -25,6 +25,16 @@ This repository is a maintained fork of [Luke Harries' original `whatsapp-mcp` p
 
 > *Caution:* as with many MCP servers, WhatsApp MCP is subject to [the lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). Prompt injection could therefore lead to private data exfiltration. Keep the bridge bound to localhost, review tool calls, and require confirmation for outbound actions.
 
+## View-once privacy
+
+The bridge skips view-once messages by default during live ingestion and history sync. To retain them for one profile, start the Go bridge with `--save-view-once`. The macOS installer accepts the same flag, for example `python3 scripts/install_macos_launch_agent.py --profile personal --save-view-once`. Check `save_view_once` in the MCP `bridge_status` result after restart.
+
+**Privacy warning** — Enabling this keeps a local copy beyond the sender’s intended viewing window. Text, captions, quote data and media references can remain in SQLite. The bridge also attempts to download available media into the profile store. WhatsApp may withhold the file or let it expire. Downloads are bounded by the bridge’s size limit and queue capacity. This setting cannot recover missing history.
+
+Retained content can be read through MCP, local events or backups. Use only with appropriate consent and protect the store and backups. Remove the flag and restart to stop future retention. This does not erase existing copies. Ordinary disappearing messages are a separate feature and can still be cached.
+
+See the [changelog](CHANGELOG.md) for message and reply compatibility changes.
+
 ## Installation
 
 ### Prerequisites

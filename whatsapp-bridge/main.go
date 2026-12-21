@@ -15,6 +15,7 @@ import (
 	"image/draw"
 	"image/png"
 	"io"
+	"maps"
 	"math"
 	"math/rand"
 	"mime"
@@ -28,6 +29,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -73,9 +75,11 @@ type Message struct {
 
 // Database handler for storing message history
 type MessageStore struct {
-	db        *sql.DB
-	storeDir  string
-	ingestion ingestionHealth
+	saveViewOnce bool
+	downloads    chan mediaJob
+	db           *sql.DB
+	storeDir     string
+	ingestion    ingestionHealth
 }
 
 func ensurePrivateDirectory(directory string) error {
@@ -369,7 +373,8 @@ func displayTexts(paramsJSON string) []string {
 	walk = func(x interface{}) {
 		switch t := x.(type) {
 		case map[string]interface{}:
-			for k, val := range t {
+			for _, k := range slices.Sorted(maps.Keys(t)) {
+				val := t[k]
 				if k == "display_text" {
 					if str, ok := val.(string); ok && str != "" {
 						out = append(out, str)
@@ -446,12 +451,14 @@ func extractTextContent(msg *waProto.Message) string {
 			return t
 		}
 	}
-	if tm := msg.GetTemplateMessage(); tm != nil {
-		if h := tm.GetHydratedTemplate(); h != nil {
-			if t := joinParts("\n", h.GetHydratedTitleText(), h.GetHydratedContentText(), h.GetHydratedFooterText()); t != "" {
-				return t
-			}
-		}
+	if t := templateText(msg.GetTemplateMessage()); t != "" {
+		return t
+	}
+	if t := msg.GetTemplateButtonReplyMessage().GetSelectedDisplayText(); t != "" {
+		return t
+	}
+	if t := structuredText(msg.GetHighlyStructuredMessage()); t != "" {
+		return t
 	}
 	if lm := msg.GetListMessage(); lm != nil {
 		parts := []string{lm.GetTitle(), lm.GetDescription(), lm.GetButtonText(), lm.GetFooterText()}
@@ -497,18 +504,6 @@ func extractTextContent(msg *waProto.Message) string {
 			parts = append(parts, opt.GetOptionName())
 		}
 		return joinParts(" | ", parts...)
-	}
-	if eph := msg.GetEphemeralMessage(); eph != nil {
-		return extractTextContent(eph.GetMessage())
-	}
-	if vo := msg.GetViewOnceMessage(); vo != nil {
-		return extractTextContent(vo.GetMessage())
-	}
-	if vo := msg.GetViewOnceMessageV2(); vo != nil {
-		return extractTextContent(vo.GetMessage())
-	}
-	if ds := msg.GetDeviceSentMessage(); ds != nil {
-		return extractTextContent(ds.GetMessage())
 	}
 	return ""
 }
@@ -673,6 +668,7 @@ func newDocumentMessage(mediaPath, caption, mimeType string, upload whatsmeow.Up
 }
 
 type HealthResponse struct {
+	SaveViewOnce            bool                   `json:"save_view_once"`
 	Status                  string                 `json:"status"`
 	Connected               bool                   `json:"connected"`
 	LoggedIn                bool                   `json:"logged_in"`
@@ -869,6 +865,16 @@ func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message str
 }
 
 // Extract media info from a message
+func mediaLocation(m interface {
+	GetURL() string
+	GetDirectPath() string
+}) string {
+	if m.GetURL() != "" {
+		return m.GetURL()
+	}
+	return m.GetDirectPath()
+}
+
 func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, url string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64) {
 	if msg == nil {
 		return "", "", "", nil, nil, nil, 0
@@ -877,19 +883,19 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 	// Check for image message
 	if img := msg.GetImageMessage(); img != nil {
 		return "image", "image_" + time.Now().Format("20060102_150405") + ".jpg",
-			img.GetURL(), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
+			mediaLocation(img), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
 	}
 
 	// Check for video message
 	if vid := msg.GetVideoMessage(); vid != nil {
 		return "video", "video_" + time.Now().Format("20060102_150405") + ".mp4",
-			vid.GetURL(), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
+			mediaLocation(vid), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
 	}
 
 	// Check for audio message
 	if aud := msg.GetAudioMessage(); aud != nil {
 		return "audio", "audio_" + time.Now().Format("20060102_150405") + ".ogg",
-			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
+			mediaLocation(aud), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
 	}
 
 	// Check for document message
@@ -899,14 +905,41 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 			filename = "document_" + time.Now().Format("20060102_150405")
 		}
 		return "document", filename,
-			doc.GetURL(), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
+			mediaLocation(doc), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
 	}
 
 	return "", "", "", nil, nil, nil, 0
 }
 
+func messageFields(payload *waProto.Message, once bool) (content, mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) {
+	// Extract text content
+	content = extractTextContent(payload)
+
+	// Extract media info
+	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength = extractMediaInfo(payload)
+	if once && mediaType != "" {
+		filename = "view_once" + path.Ext(portableBaseName(filename))
+	}
+	if call := payload.GetCallLogMesssage(); call != nil {
+		content = callMessageSummary(call)
+		mediaType = "call"
+		filename = ""
+		url = ""
+		mediaKey = nil
+		fileSHA256 = nil
+		fileEncSHA256 = nil
+		fileLength = 0
+	}
+
+	return
+}
+
 // Handle regular incoming messages with media support
 func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, eventBroker *eventBroker, msg *events.Message, logger waLog.Logger, logMessages bool) {
+	payload, once := messageStore.incoming(msg.Message, msg.IsViewOnce || msg.IsViewOnceV2 || msg.IsViewOnceV2Extension)
+	if payload == nil {
+		return
+	}
 	// Save message to database
 	chatJID := msg.Info.Chat.String()
 	sender := msg.Info.Sender.User
@@ -920,21 +953,7 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, eventBr
 		logger.Warnf("Failed to store chat: %v", err)
 	}
 
-	// Extract text content
-	content := extractTextContent(msg.Message)
-
-	// Extract media info
-	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.Message)
-	if call := msg.Message.GetCallLogMesssage(); call != nil {
-		content = callMessageSummary(call)
-		mediaType = "call"
-		filename = ""
-		url = ""
-		mediaKey = nil
-		fileSHA256 = nil
-		fileEncSHA256 = nil
-		fileLength = 0
-	}
+	content, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := messageFields(payload, once)
 
 	// Skip if there's no content and no media
 	if content == "" && mediaType == "" {
@@ -961,9 +980,10 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, eventBr
 	if err != nil {
 		logger.Warnf("Failed to store message: %v", err)
 	} else {
-		if quoteErr := messageStore.storeQuote(msg.Info.ID, chatJID, msg.Info.Sender.ToNonAD().String(), msg.Message); quoteErr != nil {
+		if quoteErr := messageStore.storeQuote(msg.Info.ID, chatJID, msg.Info.Sender.ToNonAD().String(), payload); quoteErr != nil {
 			logger.Debugf("Quote payload unavailable: %v", quoteErr)
 		}
+		messageStore.queueViewOnce(once, mediaType, msg.Info.ID, chatJID, logger)
 		eventBroker.publish(bridgeEvent{
 			Type: "message", ID: msg.Info.ID, ChatJID: chatJID, ChatName: name, Sender: sender,
 			PhoneNumber: eventPhoneNumber(client, msg.Info.Chat),
@@ -971,7 +991,7 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, eventBr
 			MediaType: mediaType, Filename: filename,
 		})
 	}
-	if err == nil && logMessages {
+	if err == nil && logMessages && !once {
 		// Log message reception
 		timestamp := msg.Info.Timestamp.Format("2006-01-02 15:04:05")
 		direction := "←"
@@ -1353,6 +1373,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, event
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(HealthResponse{
+			SaveViewOnce:            messageStore.saveViewOnce,
 			Status:                  status,
 			Connected:               client.IsConnected(),
 			LoggedIn:                client.IsLoggedIn(),
@@ -1361,7 +1382,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, event
 			InstanceID:              configuredBridgeInstanceID(),
 			Ingestion:               ingestion, ReadsMayBeStale: true,
 			Coverage:      "unverified: connection and offline-sync completion do not prove all phone history is cached",
-			DatabaseError: databaseError, BuildVersion: "ingestion-health-2026-10-05",
+			DatabaseError: databaseError, BuildVersion: "interactive-2026-12-21",
 		})
 	})
 
@@ -1706,6 +1727,7 @@ func main() {
 	storeDir := flag.String("store-dir", defaultStoreDir(), "directory for login state, messages, and downloaded media")
 	logLevel := flag.String("log-level", "INFO", "whatsmeow log level (DEBUG, INFO, WARN, ERROR)")
 	logMessages := flag.Bool("log-messages", false, "include private message content in console logs")
+	saveViewOnce := flag.Bool("save-view-once", false, "retain view-once content and attempt private media downloads")
 	flag.Parse()
 
 	// Set up logger
@@ -1771,6 +1793,8 @@ func main() {
 		return
 	}
 	defer messageStore.Close()
+	messageStore.saveViewOnce = *saveViewOnce
+	messageStore.startViewOnceDownloads(client, logger)
 	eventBroker := newEventBroker(256)
 
 	// Setup event handling for messages and history sync
@@ -2136,29 +2160,13 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 
-				// Extract text and media captions.
-				content := extractTextContent(msg.Message.Message)
-
-				// Extract media info
-				var mediaType, filename, url string
-				var mediaKey, fileSHA256, fileEncSHA256 []byte
-				var fileLength uint64
-
-				if msg.Message.Message != nil {
-					mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength = extractMediaInfo(msg.Message.Message)
-					if call := msg.Message.Message.GetCallLogMesssage(); call != nil {
-						content = callMessageSummary(call)
-						mediaType = "call"
-						filename = ""
-						url = ""
-						mediaKey = nil
-						fileSHA256 = nil
-						fileEncSHA256 = nil
-						fileLength = 0
-					}
+				payload, once := messageStore.incoming(msg.Message.Message, false)
+				if payload == nil {
+					continue
 				}
+				content, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := messageFields(payload, once)
 
-				if logMessages {
+				if logMessages && !once {
 					logger.Infof("Message content: %v, Media Type: %v", content, mediaType)
 				}
 
@@ -2223,10 +2231,11 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 						quoteSender = jid.ToNonAD().String()
 					}
 					if strings.Contains(quoteSender, "@") {
-						_ = messageStore.storeQuote(msgID, chatJID, quoteSender, msg.Message.Message)
+						_ = messageStore.storeQuote(msgID, chatJID, quoteSender, payload)
 					}
+					messageStore.queueViewOnce(once, mediaType, msgID, chatJID, logger)
 					syncedCount++
-					if logMessages {
+					if logMessages && !once {
 						if mediaType != "" {
 							logger.Infof("Stored message: [%s] %s -> %s: [%s: %s] %s",
 								timestamp.Format("2006-01-02 15:04:05"), sender, chatJID, mediaType, filename, content)
