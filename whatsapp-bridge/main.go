@@ -1348,6 +1348,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, event
 	mux := http.NewServeMux()
 	registerDeliveryRoutes(mux, client, messageStore)
 	registerCapabilityHandlers(mux, client, messageStore)
+	registerInspections(mux, client)
 	registerEventStreamHandler(mux, eventBroker)
 	registerReplyHandlers(mux, client, messageStore, eventBroker)
 

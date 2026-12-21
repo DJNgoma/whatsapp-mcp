@@ -438,21 +438,26 @@ def list_chats(
         cursor = conn.cursor()
         
         # Build base query
-        query_parts = ["""
+        preview = (
+            "messages.content, messages.sender, messages.is_from_me"
+            if include_last_message else "NULL, NULL, NULL"
+        )
+        query_parts = [f"""
             SELECT 
                 chats.jid,
                 chats.name,
                 chats.last_message_time,
-                messages.content as last_message,
-                messages.sender as last_sender,
-                messages.is_from_me as last_is_from_me
+                {preview}
             FROM chats
         """]
         
         if include_last_message:
             query_parts.append("""
-                LEFT JOIN messages ON chats.jid = messages.chat_jid 
-                AND chats.last_message_time = messages.timestamp
+                LEFT JOIN messages ON messages.rowid = (
+                    SELECT MAX(rowid) FROM messages AS candidate
+                    WHERE candidate.chat_jid = chats.jid
+                      AND candidate.timestamp = chats.last_message_time
+                )
             """)
             
         where_clauses = []
@@ -467,7 +472,7 @@ def list_chats(
             
         # Add sorting
         order_by = "chats.last_message_time DESC" if sort_by == "last_active" else "chats.name"
-        query_parts.append(f"ORDER BY {order_by}")
+        query_parts.append(f"ORDER BY {order_by}, chats.jid")
         
         # Add pagination
         offset = (page ) * limit
@@ -491,9 +496,8 @@ def list_chats(
             
         return result
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return []
+    except sqlite3.Error as error:
+        raise RuntimeError("WhatsApp chat lookup failed. Check bridge_status and the local cache.") from error
     finally:
         if 'conn' in locals():
             conn.close()
@@ -740,21 +744,26 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
         conn = sqlite3.connect(MESSAGES_DB_PATH)
         cursor = conn.cursor()
         
-        query = """
+        preview = (
+            "m.content, m.sender, m.is_from_me"
+            if include_last_message else "NULL, NULL, NULL"
+        )
+        query = f"""
             SELECT 
                 c.jid,
                 c.name,
                 c.last_message_time,
-                m.content as last_message,
-                m.sender as last_sender,
-                m.is_from_me as last_is_from_me
+                {preview}
             FROM chats c
         """
         
         if include_last_message:
             query += """
-                LEFT JOIN messages m ON c.jid = m.chat_jid 
-                AND c.last_message_time = m.timestamp
+                LEFT JOIN messages m ON m.rowid = (
+                    SELECT MAX(rowid) FROM messages AS candidate
+                    WHERE candidate.chat_jid = c.jid
+                      AND candidate.timestamp = c.last_message_time
+                )
             """
             
         query += " WHERE c.jid = ?"
@@ -774,9 +783,8 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
             last_is_from_me=chat_data[5]
         )
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return None
+    except sqlite3.Error as error:
+        raise RuntimeError("WhatsApp chat lookup failed. Check bridge_status and the local cache.") from error
     finally:
         if 'conn' in locals():
             conn.close()
