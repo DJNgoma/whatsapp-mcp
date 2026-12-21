@@ -179,6 +179,7 @@ def write_launch_agent(
     log_dir: Path,
     port: int,
     profile: str,
+    save_view_once: bool = False,
 ) -> None:
     label = profile_label(profile)
     plist_path = profile_plist_path(profile)
@@ -195,6 +196,7 @@ def write_launch_agent(
             str(store_dir),
             "--log-level",
             "WARN",
+            *(["--save-view-once"] if save_view_once else []),
         ],
         "WorkingDirectory": str(store_dir.parent),
         "EnvironmentVariables": {
@@ -251,6 +253,7 @@ def install(
     port: int,
     profile: str,
     with_contacts: bool = False,
+    save_view_once: bool = False,
 ) -> None:
     if sys.platform != "darwin":
         raise RuntimeError("The LaunchAgent installer is available only on macOS.")
@@ -266,7 +269,7 @@ def install(
     migrate_store(store_dir, profile)
     build_bridge(binary_path)
     contacts_helper_path = build_contacts_helper(state_dir) if with_contacts else None
-    write_launch_agent(binary_path, store_dir, log_dir, port, profile)
+    write_launch_agent(binary_path, store_dir, log_dir, port, profile, save_view_once)
     run("/bin/launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist_path))
     run("/bin/launchctl", "kickstart", "-k", service_target(profile))
 
@@ -307,6 +310,7 @@ def main() -> None:
         action="store_true",
         help="build the optional read-only macOS Contacts.app helper",
     )
+    parser.add_argument("--save-view-once", action="store_true", help="Retain view-once messages and media locally for this profile")
     parser.add_argument("--uninstall", action="store_true")
     arguments = parser.parse_args()
 
@@ -328,7 +332,7 @@ def main() -> None:
         uninstall(profile)
     else:
         state_dir = arguments.state_dir or default_state_dir(profile)
-        install(state_dir, port, profile, with_contacts=arguments.with_contacts)
+        install(state_dir, port, profile, with_contacts=arguments.with_contacts, save_view_once=arguments.save_view_once)
 
 
 if __name__ == "__main__":

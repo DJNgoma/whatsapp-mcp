@@ -46,7 +46,12 @@ func quotePayload(msg *waProto.Message) (*waProto.Message, error) {
 		q.StickerMessage = proto.Clone(msg.StickerMessage).(*waProto.StickerMessage)
 		q.StickerMessage.ContextInfo = nil
 	default:
-		return nil, fmt.Errorf("this message type cannot be quoted")
+		// Quote visible text only. Do not forward button actions or nested context.
+		text := extractTextContent(msg)
+		if text == "" {
+			return nil, fmt.Errorf("this message type cannot be quoted")
+		}
+		q.Conversation = proto.String(text)
 	}
 	return q, nil
 }
@@ -60,7 +65,20 @@ func (s *MessageStore) storeQuote(id, chat, sender string, msg *waProto.Message)
 	if err != nil {
 		return err
 	}
-	contextInfo := msg.GetExtendedTextMessage().GetContextInfo()
+	var contextInfo *waProto.ContextInfo
+	for _, ctx := range []*waProto.ContextInfo{
+		msg.GetExtendedTextMessage().GetContextInfo(), msg.GetInteractiveMessage().GetContextInfo(),
+		msg.GetTemplateMessage().GetContextInfo(), msg.GetButtonsMessage().GetContextInfo(),
+		msg.GetListMessage().GetContextInfo(), msg.GetButtonsResponseMessage().GetContextInfo(),
+		msg.GetListResponseMessage().GetContextInfo(), msg.GetInteractiveResponseMessage().GetContextInfo(),
+		msg.GetTemplateButtonReplyMessage().GetContextInfo(), msg.GetImageMessage().GetContextInfo(),
+		msg.GetVideoMessage().GetContextInfo(), msg.GetAudioMessage().GetContextInfo(), msg.GetDocumentMessage().GetContextInfo(),
+	} {
+		if ctx != nil {
+			contextInfo = ctx
+			break
+		}
+	}
 	_, err = s.db.Exec(`INSERT OR REPLACE INTO message_quotes (id,chat_jid,sender_jid,payload,reply_to_message_id,reply_to_sender_jid) VALUES (?,?,?,?,?,?)`, id, chat, sender, data, contextInfo.GetStanzaID(), contextInfo.GetParticipant())
 	return err
 }

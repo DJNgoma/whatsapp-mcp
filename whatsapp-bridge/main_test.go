@@ -2,9 +2,12 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.mau.fi/whatsmeow"
+	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestExtractDirectPathPreservesSignedQuery(t *testing.T) {
@@ -105,5 +108,52 @@ func TestImageOpenCommandMatchesHostPlatform(t *testing.T) {
 		if command != want {
 			t.Errorf("imageOpenCommand(%q) = %q, want %q", goos, command, want)
 		}
+	}
+}
+
+func TestExtractTextContentInteractiveBusinessReply(t *testing.T) {
+	msg := &waProto.Message{InteractiveMessage: &waProto.InteractiveMessage{
+		Body:   &waProto.InteractiveMessage_Body{Text: proto.String("Thanks for contacting us. How can we help?")},
+		Footer: &waProto.InteractiveMessage_Footer{Text: proto.String("Courier Co")},
+		InteractiveMessage: &waProto.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waProto.InteractiveMessage_NativeFlowMessage{
+				Buttons: []*waProto.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+					{Name: proto.String("quick_reply"), ButtonParamsJSON: proto.String(`{"display_text":"Track my parcel","id":"track"}`)},
+					{Name: proto.String("quick_reply"), ButtonParamsJSON: proto.String(`{"display_text":"Talk to an agent","id":"agent"}`)},
+				},
+			},
+		},
+	}}
+	got := extractTextContent(msg)
+	for _, want := range []string{"Thanks for contacting us", "Track my parcel", "Talk to an agent"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("extractTextContent = %q, missing %q", got, want)
+		}
+	}
+}
+
+func TestExtractTextContentButtonsAndList(t *testing.T) {
+	b := &waProto.Message{ButtonsMessage: &waProto.ButtonsMessage{
+		ContentText: proto.String("Your parcel is out for delivery"),
+		Buttons: []*waProto.ButtonsMessage_Button{
+			{ButtonText: &waProto.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Reschedule")}},
+		},
+	}}
+	if got := extractTextContent(b); !strings.Contains(got, "out for delivery") || !strings.Contains(got, "Reschedule") {
+		t.Fatalf("buttons = %q", got)
+	}
+	l := &waProto.Message{ListMessage: &waProto.ListMessage{
+		Title:       proto.String("Choose an option"),
+		Description: proto.String("Delivery today"),
+		Sections:    []*waProto.ListMessage_Section{{Rows: []*waProto.ListMessage_Row{{Title: proto.String("Collect")}}}},
+	}}
+	if got := extractTextContent(l); !strings.Contains(got, "Choose an option") || !strings.Contains(got, "Collect") {
+		t.Fatalf("list = %q", got)
+	}
+}
+
+func TestExtractTextContentPlainUnchanged(t *testing.T) {
+	if got := extractTextContent(&waProto.Message{Conversation: proto.String("hello")}); got != "hello" {
+		t.Fatalf("plain = %q", got)
 	}
 }
